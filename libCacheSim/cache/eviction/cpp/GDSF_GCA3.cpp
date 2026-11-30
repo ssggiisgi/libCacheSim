@@ -12,7 +12,7 @@
  *
  * Changes from GDSF_GCA2 (gishin/gdsf-gca/docs/S3-design.md section 2):
  *  1. shadow size floor: the shadows are built when the main cache first fills, with
- *     duel-sample = clamp(duel-min-objs / objects in the cache, duel-sample, 1)
+ *     duel-sample = clamp(shadow-min / objects in the cache, duel-sample, 1)
  *  2. score smoothing: score = duel-smooth * score + window cost
  *  3. rho adoption: on a switch to a learned-rho candidate the main cache takes that shadow's recent
  *     average log rho (EMA, weight 1/1000); it does not learn rho while it follows the GDS candidate
@@ -70,7 +70,7 @@ class GDSF_GCA3 : public abstractRank {
   bool duel = true;                              //false in the shadows
   double duel_sample = 0.1;                      //fraction of object ids replayed in the shadows (floor)
   int64_t duel_window = 10000;                   //sampled requests per decision
-  int64_t duel_min_objs = 10000;                 //objects per shadow (fix 1)
+  int64_t shadow_min = 10000;                    //objects per shadow (fix 1)
   double duel_smooth = 0.97;                     //score smoothing (fix 2)
   bool is_shadow = false;                        //internal: this cache is a shadow
   static constexpr int64_t hist_every = 256;     //shadow clock sampling for rekey (fix 4)
@@ -181,7 +181,7 @@ static void GDSF_GCA3_parse_params(cache_t *cache, const char *params) {
     else if (strcasecmp(key, "lat-alpha") == 0)   gdsf->lat_alpha = strtod(value, nullptr);
     else if (strcasecmp(key, "lat-beta") == 0)    gdsf->lat_beta = strtod(value, nullptr);
     else if (strcasecmp(key, "freq-exp") == 0)    gdsf->freq_exp = strtod(value, nullptr);
-    else if (strcasecmp(key, "duel-min-objs") == 0) gdsf->duel_min_objs = atoll(value);
+    else if (strcasecmp(key, "shadow-min") == 0) gdsf->shadow_min = atoll(value);
     else if (strcasecmp(key, "duel-smooth") == 0) gdsf->duel_smooth = strtod(value, nullptr);
     else if (strcasecmp(key, "duel-sample") == 0) gdsf->duel_sample = strtod(value, nullptr);
     else if (strcasecmp(key, "duel-window") == 0) gdsf->duel_window = atoll(value);
@@ -210,7 +210,7 @@ static void GDSF_GCA3_parse_params(cache_t *cache, const char *params) {
   if (gdsf->freq_exp < 0) ERROR("GDSF_GCA3: freq-exp must be >= 0\n");
   if (gdsf->duel_sample <= 0 || gdsf->duel_sample > 1) ERROR("GDSF_GCA3: duel-sample must be in (0, 1]\n");
   if (gdsf->duel_window <= 0) ERROR("GDSF_GCA3: duel-window must be > 0\n");
-  if (gdsf->duel_min_objs <= 0) ERROR("GDSF_GCA3: duel-min-objs must be > 0\n");
+  if (gdsf->shadow_min <= 0) ERROR("GDSF_GCA3: shadow-min must be > 0\n");
   if (gdsf->duel_smooth < 0 || gdsf->duel_smooth >= 1) ERROR("GDSF_GCA3: duel-smooth must be in [0, 1)\n");
 }
 /////////////////////////////////////////////////
@@ -525,7 +525,7 @@ static bool GDSF_GCA3_get(cache_t *cache, const request_t *req) {
   //first fill: build the shadows (fixes 1 and 6)
   if (gdsf->duel && gdsf->shadows.empty() &&
       cache->get_occupied_byte(cache) + req->obj_size > cache->cache_size && cache->n_obj > 0) {
-    gdsf->duel_sample = std::clamp((double)gdsf->duel_min_objs / (double)cache->n_obj, gdsf->duel_sample, 1.0);
+    gdsf->duel_sample = std::clamp((double)gdsf->shadow_min / (double)cache->n_obj, gdsf->duel_sample, 1.0);
     gca3_make_shadows(gdsf);
     gca3_warm_shadows(gdsf, cache, req);
   }
