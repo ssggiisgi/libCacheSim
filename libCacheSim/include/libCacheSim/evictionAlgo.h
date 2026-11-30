@@ -88,6 +88,16 @@ cache_t *GDSF_GCA_init(const common_cache_params_t ccache_params,
 void GDSF_GCA_unpin(cache_t *cache, obj_id_t obj_id);
 int64_t GDSF_GCA_n_evict_blocked(const cache_t *cache);
 
+cache_t *GDSF_GCA2_init(const common_cache_params_t ccache_params,
+                        const char *cache_specific_params);
+void GDSF_GCA2_unpin(cache_t *cache, obj_id_t obj_id);
+int64_t GDSF_GCA2_n_evict_blocked(const cache_t *cache);
+
+cache_t *GDSF_GCA3_init(const common_cache_params_t ccache_params,
+                        const char *cache_specific_params);
+void GDSF_GCA3_unpin(cache_t *cache, obj_id_t obj_id);
+int64_t GDSF_GCA3_n_evict_blocked(const cache_t *cache);
+
 cache_t *GDSize_init(const common_cache_params_t ccache_params,
                      const char *cache_specific_params);
 
@@ -183,6 +193,9 @@ cache_t *Sieve_init(const common_cache_params_t ccache_params,
 
 cache_t *Size_init(const common_cache_params_t ccache_params,
                    const char *cache_specific_params);
+
+cache_t *LRU_SP_init(const common_cache_params_t ccache_params,
+                     const char *cache_specific_params);
 
 cache_t *SLRU_init(const common_cache_params_t ccache_params,
                    const char *cache_specific_params);

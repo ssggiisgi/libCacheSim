@@ -56,6 +56,7 @@ set(eviction_sources_c
         eviction/Sieve.c
         eviction/Size.c
         eviction/SLRU.c
+        eviction/LRUSP.c
         eviction/SLRUv0.c        # an inefficient version but easier to understand
         eviction/TwoQ.c
         eviction/WTinyLFU.c
@@ -79,6 +80,8 @@ set(eviction_sources_cpp
         eviction/cpp/LFU.cpp
         eviction/cpp/GDSF.cpp
         eviction/cpp/GDSF_GCA.cpp
+        eviction/cpp/GDSF_GCA2.cpp
+        eviction/cpp/GDSF_GCA3.cpp
         eviction/cpp/GDSize.cpp
         eviction/cpp/LRU_K.cpp
         eviction/LHD/lhd.cpp

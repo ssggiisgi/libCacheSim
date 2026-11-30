@@ -7,7 +7,7 @@
 //   unpin : pin count - 1
 //   objects larger than uncacheable x cache size are always misses and never cached
 //           (their unpins are ignored), as in LARA (uncacheable = 0.9)
-// Only accesses are requests. The policy is GDSF-GCA with pin=1.
+// Only accesses are requests. The policy is GDSF-GCA with pin=1 (GDSF-GCA2 with --gca2).
 //
 // With --no-pin, unpins are skipped, pin is off and nothing is uncacheable except
 // objects larger than the cache: the run must then match cachesim on the lcs.
@@ -45,7 +45,7 @@ int main(int argc, char **argv) {
   const char *path = nullptr, *size_arg = nullptr;
   std::string params, name, hits_out;
   double uncacheable = 0.9;
-  bool pin = true, header = false;
+  bool pin = true, header = false, gca2 = false, gca3 = false;
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
     if (a == "-e" && i + 1 < argc) params = argv[++i];
@@ -54,13 +54,15 @@ int main(int argc, char **argv) {
     else if (a == "--name" && i + 1 < argc) name = argv[++i];
     else if (a == "--header") header = true;
     else if (a == "--hits-out" && i + 1 < argc) hits_out = argv[++i];
+    else if (a == "--gca2") gca2 = true;  // GDSF-GCA2 instead of GDSF-GCA
+    else if (a == "--gca3") gca3 = true;  // GDSF-GCA3 instead of GDSF-GCA
     else if (!path) path = argv[i];
     else if (!size_arg) size_arg = argv[i];
     else { fprintf(stderr, "unknown argument %s\n", argv[i]); return 1; }
   }
   if (!path || !size_arg) {
     fprintf(stderr, "usage: %s <trace.csv> <cache size> [-e params] [--uncacheable 0.9] "
-                    "[--no-pin] [--name NAME] [--header]\n", argv[0]);
+                    "[--no-pin] [--name NAME] [--header] [--gca2] [--gca3]\n", argv[0]);
     return 1;
   }
   if (name.empty()) name = path;
@@ -98,7 +100,10 @@ int main(int argc, char **argv) {
   cp.cache_size = cache_size;
   std::string full = params;
   if (pin) full = full.empty() ? "pin=1" : "pin=1," + full;
-  cache_t *cache = GDSF_GCA_init(cp, full.empty() ? nullptr : full.c_str());
+  auto init_f = gca3 ? GDSF_GCA3_init : gca2 ? GDSF_GCA2_init : GDSF_GCA_init;
+  auto unpin_f = gca3 ? GDSF_GCA3_unpin : gca2 ? GDSF_GCA2_unpin : GDSF_GCA_unpin;
+  auto blocked_f = gca3 ? GDSF_GCA3_n_evict_blocked : gca2 ? GDSF_GCA2_n_evict_blocked : GDSF_GCA_n_evict_blocked;
+  cache_t *cache = init_f(cp, full.empty() ? nullptr : full.c_str());
 
   FILE *hits_f = hits_out.empty() ? nullptr : fopen(hits_out.c_str(), "wb");
   if (!hits_out.empty() && !hits_f) { perror(hits_out.c_str()); return 1; }
@@ -108,7 +113,7 @@ int main(int argc, char **argv) {
   for (const Event &e : log) {
     bool big = (double)e.size > limit;
     if (e.type == 1) {
-      if (pin && !big) GDSF_GCA_unpin(cache, e.id);
+      if (pin && !big) unpin_f(cache, e.id);
       continue;
     }
     n_req++;
@@ -138,7 +143,7 @@ int main(int argc, char **argv) {
   printf("%s,\"%s\",%d,%lld,%lld,%.6f,%.6f,%.6f,%.6f,%lld,%lld\n", name.c_str(), params.c_str(),
          pin, (long long)cache_size, (long long)n_req, (double)n_miss / n_req,
          (double)miss_bytes / req_bytes, 1 - lat_miss / lat_total, lat_miss / lat_total,
-         (long long)n_uncacheable, (long long)GDSF_GCA_n_evict_blocked(cache));
+         (long long)n_uncacheable, (long long)blocked_f(cache));
   if (hits_f) fclose(hits_f);
   free_request(req);
   cache->cache_free(cache);
