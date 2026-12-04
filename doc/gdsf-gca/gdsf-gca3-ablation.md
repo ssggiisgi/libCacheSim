@@ -24,7 +24,7 @@
 
 ### 2.1 S3의 후보
 
-S3는 β_f 후보 3개를 각각 shadow cache로 돌려 보고, 결정할 때마다 shadow 성적이 가장 좋은 후보를 본 cache에 적용한다. 후보 하나는 `β_f : ρ : resurrection`으로 적는다.
+S3는 β_f 후보 3개를 각각 shadow cache로 돌려 보고, 결정할 때마다 shadow 성적이 가장 좋은 후보를 본 cache에 적용한다.
 
 | 후보 | 표기 | β_f | ρ | resurrection | 같은 정책 |
 |---|---|---|---|---|---|
@@ -33,7 +33,8 @@ S3는 β_f 후보 3개를 각각 shadow cache로 돌려 보고, 결정할 때마
 | 3 | `1:L:-` | 1 | 학습 | 켬 | GDSF-GCA |
 
 - 표기: ρ는 숫자면 고정값, `L`이면 학습. resurrection은 1(켬)/0(끔)이고, `-`는 cache 전체의 `resurrect` 옵션을 따른다(S3는 `resurrect=1`이므로 켬).
-- GDS는 세 후보 중 하나일 뿐이다. 어느 후보를 따를지는 dueling이 정한다. 첫 결정 전까지 본 cache는 후보 3(β_f = 1, GDSF-GCA)으로 동작한다.
+- 후보 1은 GDSF-GCA2에서는 `0:L:-`(β_f = 0 + ρ 학습)였다. S3에서 GDS로 바꿨다(수정 B5, `S3-design.md` 2절).
+- GDS는 세 후보 중 하나일 뿐이다. 어느 후보를 따를지는 dueling이 정한다. 첫 결정 전까지 본 cache는 후보 3(β_f = 1, GDSF-GCA)으로 동작.
 - S3의 후보 목록은 `duel-cands=0:1:0/0.5:L:-/1:L:-`와 같다. 아래 변형들은 이 목록이나 다른 옵션을 바꾼 것이다.
 
 ### 2.2 ablation 변형
@@ -51,11 +52,9 @@ S3는 β_f 후보 3개를 각각 shadow cache로 돌려 보고, 결정할 때마
 | | B2_no_smooth | `duel-smooth=0` | window score 평활 |
 | | B3_no_adopt | `duel-adopt-rho=0` | 전환 시 shadow의 ρ 채택 |
 | | B4_no_rekey | `duel-rekey=0` | 전환 시 clock·K 다시 계산 |
-| | B5_no_gds | 후보 1을 `0:L:-`로 바꿈(β_f = 0, ρ 학습, resurrection 켬) | 후보 1을 GDS와 같게 만든 수정 |
+| | B5_no_gds | 후보 1을 GDSF-GCA2 때의 `0:L:-`로 되돌림(β_f = 0, ρ 학습) | 후보 1을 GDS로 바꾼 수정(B5) |
 | 노이즈 | S3_seed1, S3_seed2 | `duel-seed=1`, `2` | shadow 샘플만 바꾼 S3. 이 차이보다 작은 변화는 노이즈로 본다 |
 
-- Q1 변형은 세 후보의 β_f는 그대로 두고 ρ나 resurrection만 바꾼다. 후보 1(GDS)은 원래 ρ 학습과 resurrection이 없으므로 그대로다.
-- Q3의 B1 ~ B5는 S3에 넣었던 dueling 수정을 하나씩 뺀 것이다. "보려는 것"은 빠진 수정이다.
 
 ## 3. HANA 결과 (70칸)
 
