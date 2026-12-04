@@ -301,3 +301,10 @@
 | `verify_options.sh/.log` | ablation 옵션이 옛 빌드(`_build_ref`)와 같은 결과를 내는지 확인 |
 | `eval_ablation.py`, `eval_ablation.txt` | 요약 표 |
 | `run_all.sh`, `run_q3.sh` (+ `.log`) | 이전 실행 체인 (느려서 `run_fast.sh`로 교체, 더 안 씀) |
+
+## 9. 이후 변경 (2026-12-04)
+
+- B3(ρ 채택)와 B4(rekey)를 `GDSF_GCA3.cpp`에서 뺐다. B5(GDS 후보)는 남겼다.
+- 옵션 `duel-adopt-rho`, `duel-rekey`도 함께 없어졌다. 이 문서의 ablation 결과를 다시 만들려면 commit `8b5ba9a`의 코드로 빌드해야 한다.
+- 새 기본값이 옛 빌드에 `duel-adopt-rho=0,duel-rekey=0`을 준 결과와 같은지 확인했다: pinsim 4 trace × 옵션 6개, held-out cachesim 2 trace 모두 같음(`result/ablation/verify_remove_b3b4.sh/.log`).
+- 새 S3 결과(dev, held-out)는 `result/s3_final/`에 다시 만든다.

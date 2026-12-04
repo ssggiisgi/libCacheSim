@@ -14,18 +14,16 @@
  *  1. shadow size floor: the shadows are built when the main cache first fills, with
  *     duel-sample = clamp(shadow-min / objects in the cache, duel-sample, 1)
  *  2. score smoothing: score = duel-smooth * score + window cost
- *  3. rho adoption: on a switch to a learned-rho candidate the main cache takes that shadow's recent
- *     average log rho (EMA, weight 1/1000); it does not learn rho while it follows the GDS candidate
- *  4. rekey: on a switch every queued object gets K' = C_k(t_last) + V_new, where C_k(t) is shadow k's
- *     clock at main request t (sampled every 256 requests, linear in between)
+ *  (3. rho adoption and 4. rekey were removed on 2026-12-04: no effect in the ablation on HANA, public
+ *   and held-out traces, doc/gdsf-gca/gdsf-gca3-ablation.md. The main cache always learns its own rho,
+ *   and a switch only swaps V in the keys: K' = K - V_old + V_new.)
  *  5. the beta_f = 0 candidate is GDS itself (rho = 1, no resurrection)
  *  6. warm start: at the first fill the shadows get the sampled objects with their freq, pin count and
  *     last access, i.e. the state they would have had if they had run from the start
  * Ablation options (defaults = S3):
  *   duel-cands=e:r:s/...  candidate list: beta_f : rho (L = learned, number = fixed) : resurrection (0/1, - = own);
  *                         duel-cands=off disables dueling (plain GDSF-GCA with this cache's learn/resurrect)
- *   shadow-min=0 (no shadow size floor), duel-smooth=0 (last window only), duel-adopt-rho=0 (keep and keep
- *   learning the main cache's own rho), duel-rekey=0 (swap V only on a switch), duel-warm=0 (empty shadows)
+ *   shadow-min=0 (no shadow size floor), duel-smooth=0 (last window only), duel-warm=0 (empty shadows)
  *   duel-seed=N: salt of the duel-sample hash (0 = the original sample)
  * Miss cost for dueling: latency L(o) with cost=latency, bytes with gamma=0, otherwise 1 per object.
  */
@@ -78,14 +76,10 @@ class GDSF_GCA3 : public abstractRank {
   int64_t duel_window = 10000;                   //sampled requests per decision
   int64_t shadow_min = 10000;                    //objects per shadow (fix 1)
   double duel_smooth = 0.97;                     //score smoothing (fix 2)
-  bool adopt_rho = true;                         //duel-adopt-rho (fix 3)
-  bool rekey_on = true;                          //duel-rekey (fix 4)
   bool warm_on = true;                           //duel-warm (fix 6)
   uint64_t duel_seed = 0;                        //duel-seed: salt of the sample hash
   std::string duel_cands;                        //duel-cands (empty: the default 3 candidates)
   bool is_shadow = false;                        //internal: this cache is a shadow
-  static constexpr int64_t hist_every = 256;     //shadow clock sampling for rekey (fix 4)
-  static constexpr double adopt_avg_n = 1000;    //EMA weight of log rho for adoption (fix 3)
   std::vector<double> cand_exp{0.0, 0.5, 1.0};   //candidate beta_f
   std::vector<double> cand_rho{1.0, -1.0, -1.0}; //>= 0: fixed rho, -1: learned (own) rho
   std::vector<int> cand_res{0, -1, -1};          //resurrection: 0/1, -1: own
@@ -94,12 +88,10 @@ class GDSF_GCA3 : public abstractRank {
   std::vector<double> shadow_score;              //smoothed miss cost
   std::vector<double> shadow_total;              //miss cost of each shadow over the whole run
   std::vector<int64_t> exp_reqs;                 //main requests served with each candidate
-  std::vector<std::vector<std::pair<int64_t, double>>> clock_hist;  //per shadow: (main n_req, clock)
   double sampled_total = 0;                      //cost of all sampled requests (normaliser)
   bool own_resurrect = false;                    //resurrect as configured (candidates may override)
   int cur_cand = -1;                             //candidate the main cache follows (-1: none yet)
   double fixed_rho = -1.0;                       //>= 0: the main cache's clock uses this rho
-  double log_rho_avg = 0.0;                      //EMA of log rho (fix 3)
   int64_t warm_objs = 0, warm_evicted = 0;       //copied into each shadow / evicted right after the copy
   std::string shadow_base;                       //shadow parameters (this cache's, minus dueling)
   common_cache_params_t shadow_cparams;
@@ -197,8 +189,6 @@ static void GDSF_GCA3_parse_params(cache_t *cache, const char *params) {
     else if (strcasecmp(key, "duel-sample") == 0) gdsf->duel_sample = strtod(value, nullptr);
     else if (strcasecmp(key, "duel-window") == 0) gdsf->duel_window = atoll(value);
     else if (strcasecmp(key, "duel-cands") == 0)  gdsf->duel_cands = value;
-    else if (strcasecmp(key, "duel-adopt-rho") == 0) gdsf->adopt_rho = atoi(value) != 0;
-    else if (strcasecmp(key, "duel-rekey") == 0)  gdsf->rekey_on = atoi(value) != 0;
     else if (strcasecmp(key, "duel-warm") == 0)   gdsf->warm_on = atoi(value) != 0;
     else if (strcasecmp(key, "duel-seed") == 0)   gdsf->duel_seed = strtoull(value, nullptr, 10);
     else if (strcasecmp(key, "shadow") == 0)      gdsf->is_shadow = (atoi(value) != 0);
@@ -289,18 +279,7 @@ static inline bool gca3_sampled(const eviction::GDSF_GCA3 *g, obj_id_t id) {
   return (double)(z % 1000000) < g->duel_sample * 1e6;
 }
 
-//shadow k's clock at main request t (linear between the sampled points)
-static double gca3_shadow_clock_at(const eviction::GDSF_GCA3 *g, size_t k, int64_t t) {
-  const auto &h = g->clock_hist[k];
-  if (h.empty()) return 0.0;
-  auto it = std::upper_bound(h.begin(), h.end(), std::make_pair(t, 1e308));
-  if (it == h.begin()) return h.front().second;
-  if (it == h.end()) return h.back().second;
-  auto a = *(it - 1), b = *it;
-  return a.second + (b.second - a.second) * (double)(t - a.first) / (double)(b.first - a.first);
-}
-
-//switch to candidate k without rekey (first decision only): K' = K - V_old + V_new
+//switch to a candidate with another beta_f: K' = K - V_old + V_new
 static void gca3_set_freq_exp(eviction::GDSF_GCA3 *g, double e) {
   double old = g->freq_exp;
   std::set<eviction::pq_node_type> npq;
@@ -317,25 +296,6 @@ static void gca3_set_freq_exp(eviction::GDSF_GCA3 *g, double e) {
   }
   g->pq.swap(npq);
   g->freq_exp = e;
-  g->n_switch++;
-}
-
-//rekey (fix 4): rebuild the main queue with candidate k's clock history and value
-static void gca3_rekey(eviction::GDSF_GCA3 *g, size_t k) {
-  auto *sh = reinterpret_cast<eviction::GDSF_GCA3 *>(g->shadows[k]->eviction_params);
-  g->freq_exp = g->cand_exp[k];
-  std::set<eviction::pq_node_type> npq;
-  for (const auto &n : g->pq) {
-    eviction::pq_node_type m = n;
-    m.priority = gca3_shadow_clock_at(g, k, n.last_request_vtime) +
-                 gca_value(g, (double)n.obj->freq, n.obj->obj_size);
-    npq.insert(m);
-    g->pq_map[n.obj] = m;
-  }
-  g->pq.swap(npq);
-  g->clock = sh->clock;
-  g->clock_base = sh->clock;
-  g->max_evicted_key = sh->clock;
   g->n_switch++;
 }
 
@@ -358,14 +318,9 @@ static void gca3_duel_step(eviction::GDSF_GCA3 *g, const request_t *req) {
     for (size_t k = 1; k < g->shadow_score.size(); k++)
       if (g->shadow_score[k] < g->shadow_score[best]) best = k;
     if ((int)best != g->cur_cand) {
-      if (g->rekey_on && g->cur_cand >= 0) gca3_rekey(g, best);
-      else if (g->cand_exp[best] != g->freq_exp) gca3_set_freq_exp(g, g->cand_exp[best]);
+      if (g->cand_exp[best] != g->freq_exp) gca3_set_freq_exp(g, g->cand_exp[best]);
       else if (g->cur_cand >= 0) g->n_switch++;
       g->fixed_rho = g->cand_rho[best];
-      if (g->fixed_rho < 0 && g->adopt_rho) {  //learned-rho candidate: adopt the shadow's recent average rho (fix 3)
-        auto *sh = reinterpret_cast<eviction::GDSF_GCA3 *>(g->shadows[best]->eviction_params);
-        g->log_rho = sh->log_rho_avg;
-      }
       g->resurrect = g->cand_res[best] >= 0 ? g->cand_res[best] != 0 : g->own_resurrect;
       g->cur_cand = (int)best;
     }
@@ -456,7 +411,6 @@ cache_t *GDSF_GCA3_init(const common_cache_params_t ccache_params,
   auto *gdsf = reinterpret_cast<eviction::GDSF_GCA3 *>(cache->eviction_params);
 
   gdsf->log_rho = log(gdsf->rho);
-  gdsf->log_rho_avg = gdsf->log_rho;
   gdsf->ghost_capacity = (int64_t)(ccache_params.cache_size * gdsf->ghost_ratio);
   gdsf->own_resurrect = gdsf->resurrect;
   if (!gdsf->duel_cands.empty()) {
@@ -497,7 +451,6 @@ cache_t *GDSF_GCA3_init(const common_cache_params_t ccache_params,
     gdsf->shadow_cost.assign(gdsf->cand_exp.size(), 0.0);
     gdsf->shadow_score.assign(gdsf->cand_exp.size(), 0.0);
     gdsf->shadow_total.assign(gdsf->cand_exp.size(), 0.0);
-    gdsf->clock_hist.assign(gdsf->cand_exp.size(), {{0, 0.0}});
     gdsf->exp_reqs.assign(gdsf->cand_exp.size(), 0);
     //the shadows are built at the main cache's first fill (GDSF_GCA3_get)
   }
@@ -573,10 +526,6 @@ static bool GDSF_GCA3_get(cache_t *cache, const request_t *req) {
   }
   cache_obj_t *obj = cache->find(cache, req, true);
   bool hit = (obj != NULL);
-  if (gdsf->duel && cache->n_req % gdsf->hist_every == 0)
-    for (size_t k = 0; k < gdsf->shadows.size(); k++)
-      gdsf->clock_hist[k].emplace_back(cache->n_req,
-          reinterpret_cast<eviction::GDSF_GCA3 *>(gdsf->shadows[k]->eviction_params)->clock);
 
   //cache miss
   if (!hit && cache->can_insert(cache, req)) {
@@ -586,15 +535,14 @@ static bool GDSF_GCA3_get(cache_t *cache, const request_t *req) {
     if (it != gdsf->ghost_map.end()){
       const eviction::ghost_entry3 &e = it->second.first;
       double turns = (double)(gdsf->bytes_admitted - e.bytes_admitted_at_evict)/ cache->cache_size;
-      //고정 rho 후보를 따르는 동안에는 학습하지 않는다 (fix 3; duel-adopt-rho=0이면 계속 학습)
-      if (gdsf->learn && (gdsf->fixed_rho < 0 || !gdsf->adopt_rho)){
+      //GDS 후보(고정 rho)를 따르는 동안에도 자기 rho는 계속 학습한다 (clock에는 고정 rho를 씀)
+      if (gdsf->learn){
         double s = std::min(1.0, std::max(0.0, e.slack_norm));
         double g = 2.0 * s -1.0; //s가 0이면 -1(aging 늦추기), s가 1이면 1(aging 강하게)
         double w = exp(-turns / gdsf->w_mem); //금방 재요청된건지 아닌지 표현
         if (g > 0) g *= exp(-turns / gdsf->w_burst); //g>0일때 한참 뒤에 재요청된 item의 영향 작게
         gdsf->log_rho += gdsf->eta *w *g;
         gdsf->log_rho = std::clamp(gdsf->log_rho, log(gdsf->rho_min), log(gdsf->rho_max));
-        gdsf->log_rho_avg += (gdsf->log_rho - gdsf->log_rho_avg) / gdsf->adopt_avg_n;
       }
       //resurrection: 금방 돌아올수록 축출 당시 freq를 많이 돌려줌 (식 14, 반올림)
       if (gdsf->resurrect) {
