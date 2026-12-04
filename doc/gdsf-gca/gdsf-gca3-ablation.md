@@ -294,9 +294,9 @@ S3는 β_f 후보 3개를 각각 shadow cache로 돌려 보고, 결정할 때마
 
 | 질문 | HANA | public | held-out | 결론 |
 |---|---|---|---|---|
-| Q1 GCA 요소가 S3 안에서도 필요한가 (A3 vs S3) | +5.5% | +1.2% | +2.4% | **필요하다.** 세 묶음 모두 노이즈 밖 칸이 대부분 |
-| Q2 dueling 없을 때 각 요소 (GCA_no_learn / GCA_no_res, **GCA_full 대비**) | −0.3% / +8.3% | +0.9% / +0.4% | +1.3% / +0.6% | **둘 다 의미가 있다.** resurrection은 drift trace, ρ 학습은 안정 trace와 블록 trace를 맡는다 |
-| dueling의 이득 (GDSF-GCA vs S3) | +3.9% | 0.0% | 0.0% | HANA에서 크고, public·held-out에서는 일부 칸에만 있다 |
+| Q1 GCA 요소가 S3 안에서도 필요한가 (A3 vs S3) | +5.5% | +1.2% | +2.4% | 필요 |
+| Q2 dueling 없을 때 각 요소 (GCA_no_learn / GCA_no_res, GCA_full 대비) | −0.3% / +8.3% | +0.9% / +0.4% | +1.3% / +0.6% | **둘 다 의미가 있다.** resurrection은 거의 모든 trace에서 도움이 되고 drift trace에서 가장 크다(Redbench +73%, MTD-DS +15%). ρ 학습은 안정·블록 trace에서 도움이 되지만(Lineitem +14%, w81 +10%) drift trace에서는 오히려 손해다(Redbench −21%) |
+| dueling의 이득 (GDSF-GCA vs S3) | +3.9% | 0.0% | 0.0% | HANA에서 크고, public·held-out에서는 일부 칸에만 |
 
 (값은 중앙값. Q1과 dueling 행은 S3 대비, Q2 행은 GCA_full 대비. +면 그 변형이 기준보다 나쁨.)
 
@@ -312,12 +312,10 @@ S3는 β_f 후보 3개를 각각 shadow cache로 돌려 보고, 결정할 때마
 
 (괄호는 노이즈 밖 칸 수.)
 
-- 2026-12-04에 B3, B4를 S3에서 빼고 B5는 남겼다(9절).
-
 ## 7. 남은 일
 
-1. 새 S3(B3, B4 제거) 결과로 S3-design.md의 성능 표를 갱신한다(`result/s3_final/`, 실행 중).
-2. 설계를 확정한 뒤, 고정 seed로 새 held-out trace 묶음을 골라 한 번만 평가한다.
+1. 새 S3(B3, B4 제거) 결과로 S3-design.md의 성능 표를 갱신(`result/s3_final/`, 실행 중).
+2. 설계를 확정한 뒤, 새 held-out trace 실험.
 
 ## 8. 파일 (`result/ablation/`)
 
@@ -333,7 +331,6 @@ S3는 β_f 후보 3개를 각각 shadow cache로 돌려 보고, 결정할 때마
 | `verify_options.sh/.log` | ablation 옵션이 옛 빌드(`_build_ref`)와 같은 결과를 내는지 확인 |
 | `eval_ablation.py`, `eval_ablation.txt` | 요약 표 |
 
-## 9. 이후 변경 (2026-12-04)
+## 9. 이후 변경 
 
-- B3, B4를 코드에서 뺐다(옵션 `duel-adopt-rho`, `duel-rekey`도 없어짐). 이 문서의 결과를 다시 만들려면 commit `8b5ba9a`로 빌드한다.
-- 새 기본값이 옛 빌드에 `duel-adopt-rho=0,duel-rekey=0`을 준 결과와 같은 것을 확인했다(`result/ablation/verify_remove_b3b4.log`).
+- B3, B4를 코드에서 뺌
