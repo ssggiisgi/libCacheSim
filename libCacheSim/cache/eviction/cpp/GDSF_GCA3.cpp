@@ -21,6 +21,12 @@
  *  5. the beta_f = 0 candidate is GDS itself (rho = 1, no resurrection)
  *  6. warm start: at the first fill the shadows get the sampled objects with their freq, pin count and
  *     last access, i.e. the state they would have had if they had run from the start
+ * Ablation options (defaults = S3):
+ *   duel-cands=e:r:s/...  candidate list: beta_f : rho (L = learned, number = fixed) : resurrection (0/1, - = own);
+ *                         duel-cands=off disables dueling (plain GDSF-GCA with this cache's learn/resurrect)
+ *   shadow-min=0 (no shadow size floor), duel-smooth=0 (last window only), duel-adopt-rho=0 (keep and keep
+ *   learning the main cache's own rho), duel-rekey=0 (swap V only on a switch), duel-warm=0 (empty shadows)
+ *   duel-seed=N: salt of the duel-sample hash (0 = the original sample)
  * Miss cost for dueling: latency L(o) with cost=latency, bytes with gamma=0, otherwise 1 per object.
  */
 
@@ -72,6 +78,11 @@ class GDSF_GCA3 : public abstractRank {
   int64_t duel_window = 10000;                   //sampled requests per decision
   int64_t shadow_min = 10000;                    //objects per shadow (fix 1)
   double duel_smooth = 0.97;                     //score smoothing (fix 2)
+  bool adopt_rho = true;                         //duel-adopt-rho (fix 3)
+  bool rekey_on = true;                          //duel-rekey (fix 4)
+  bool warm_on = true;                           //duel-warm (fix 6)
+  uint64_t duel_seed = 0;                        //duel-seed: salt of the sample hash
+  std::string duel_cands;                        //duel-cands (empty: the default 3 candidates)
   bool is_shadow = false;                        //internal: this cache is a shadow
   static constexpr int64_t hist_every = 256;     //shadow clock sampling for rekey (fix 4)
   static constexpr double adopt_avg_n = 1000;    //EMA weight of log rho for adoption (fix 3)
@@ -185,6 +196,11 @@ static void GDSF_GCA3_parse_params(cache_t *cache, const char *params) {
     else if (strcasecmp(key, "duel-smooth") == 0) gdsf->duel_smooth = strtod(value, nullptr);
     else if (strcasecmp(key, "duel-sample") == 0) gdsf->duel_sample = strtod(value, nullptr);
     else if (strcasecmp(key, "duel-window") == 0) gdsf->duel_window = atoll(value);
+    else if (strcasecmp(key, "duel-cands") == 0)  gdsf->duel_cands = value;
+    else if (strcasecmp(key, "duel-adopt-rho") == 0) gdsf->adopt_rho = atoi(value) != 0;
+    else if (strcasecmp(key, "duel-rekey") == 0)  gdsf->rekey_on = atoi(value) != 0;
+    else if (strcasecmp(key, "duel-warm") == 0)   gdsf->warm_on = atoi(value) != 0;
+    else if (strcasecmp(key, "duel-seed") == 0)   gdsf->duel_seed = strtoull(value, nullptr, 10);
     else if (strcasecmp(key, "shadow") == 0)      gdsf->is_shadow = (atoi(value) != 0);
     else ERROR("GDSF_GCA3 does not have parameter %s\n", key);
     }
@@ -210,7 +226,7 @@ static void GDSF_GCA3_parse_params(cache_t *cache, const char *params) {
   if (gdsf->freq_exp < 0) ERROR("GDSF_GCA3: freq-exp must be >= 0\n");
   if (gdsf->duel_sample <= 0 || gdsf->duel_sample > 1) ERROR("GDSF_GCA3: duel-sample must be in (0, 1]\n");
   if (gdsf->duel_window <= 0) ERROR("GDSF_GCA3: duel-window must be > 0\n");
-  if (gdsf->shadow_min <= 0) ERROR("GDSF_GCA3: shadow-min must be > 0\n");
+  if (gdsf->shadow_min < 0) ERROR("GDSF_GCA3: shadow-min must be >= 0\n");
   if (gdsf->duel_smooth < 0 || gdsf->duel_smooth >= 1) ERROR("GDSF_GCA3: duel-smooth must be in [0, 1)\n");
 }
 /////////////////////////////////////////////////
@@ -266,7 +282,7 @@ static void gca_episode_clock(eviction::GDSF_GCA3 *gdsf) {
 //////////////////////////////////////////////////
 //objects in the duel sample: a fixed hash of the id (splitmix64), so the same objects every time
 static inline bool gca3_sampled(const eviction::GDSF_GCA3 *g, obj_id_t id) {
-  uint64_t z = (uint64_t)id + 0x9e3779b97f4a7c15ULL;
+  uint64_t z = (uint64_t)id + 0x9e3779b97f4a7c15ULL + g->duel_seed * 0xd1b54a32d192ed03ULL;
   z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
   z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
   z ^= z >> 31;
@@ -342,10 +358,11 @@ static void gca3_duel_step(eviction::GDSF_GCA3 *g, const request_t *req) {
     for (size_t k = 1; k < g->shadow_score.size(); k++)
       if (g->shadow_score[k] < g->shadow_score[best]) best = k;
     if ((int)best != g->cur_cand) {
-      if (g->cur_cand >= 0) gca3_rekey(g, best);
+      if (g->rekey_on && g->cur_cand >= 0) gca3_rekey(g, best);
       else if (g->cand_exp[best] != g->freq_exp) gca3_set_freq_exp(g, g->cand_exp[best]);
+      else if (g->cur_cand >= 0) g->n_switch++;
       g->fixed_rho = g->cand_rho[best];
-      if (g->fixed_rho < 0) {  //learned-rho candidate: adopt the shadow's recent average rho (fix 3)
+      if (g->fixed_rho < 0 && g->adopt_rho) {  //learned-rho candidate: adopt the shadow's recent average rho (fix 3)
         auto *sh = reinterpret_cast<eviction::GDSF_GCA3 *>(g->shadows[best]->eviction_params);
         g->log_rho = sh->log_rho_avg;
       }
@@ -442,6 +459,24 @@ cache_t *GDSF_GCA3_init(const common_cache_params_t ccache_params,
   gdsf->log_rho_avg = gdsf->log_rho;
   gdsf->ghost_capacity = (int64_t)(ccache_params.cache_size * gdsf->ghost_ratio);
   gdsf->own_resurrect = gdsf->resurrect;
+  if (!gdsf->duel_cands.empty()) {
+    if (strcasecmp(gdsf->duel_cands.c_str(), "off") == 0) {
+      gdsf->duel = false;
+    } else {
+      gdsf->cand_exp.clear(); gdsf->cand_rho.clear(); gdsf->cand_res.clear();
+      char *v = strdup(gdsf->duel_cands.c_str()), *rest = v, *tok;
+      while ((tok = strsep(&rest, "/")) != nullptr) {
+        if (tok[0] == '\0') continue;
+        char *e = strsep(&tok, ":"), *r = strsep(&tok, ":"), *z = strsep(&tok, ":");
+        if (e == nullptr || r == nullptr || z == nullptr) ERROR("GDSF_GCA3: duel-cands entries are e:r:s\n");
+        gdsf->cand_exp.push_back(strtod(e, nullptr));
+        gdsf->cand_rho.push_back(strcasecmp(r, "L") == 0 ? -1.0 : strtod(r, nullptr));
+        gdsf->cand_res.push_back(strcmp(z, "-") == 0 ? -1 : atoi(z) != 0);
+      }
+      free(v);
+      if (gdsf->cand_exp.size() < 2) ERROR("GDSF_GCA3: duel-cands needs at least 2 candidates\n");
+    }
+  }
   if (gdsf->is_shadow) gdsf->duel = false;
   if (gdsf->duel) {
     //shadow parameters: this cache's own, minus dueling (the shadows get their candidate's)
@@ -527,14 +562,14 @@ static bool GDSF_GCA3_get(cache_t *cache, const request_t *req) {
       cache->get_occupied_byte(cache) + req->obj_size > cache->cache_size && cache->n_obj > 0) {
     gdsf->duel_sample = std::clamp((double)gdsf->shadow_min / (double)cache->n_obj, gdsf->duel_sample, 1.0);
     gca3_make_shadows(gdsf);
-    gca3_warm_shadows(gdsf, cache, req);
+    if (gdsf->warm_on) gca3_warm_shadows(gdsf, cache, req);
   }
   if (gdsf->duel && !gdsf->shadows.empty()) {
     gca3_duel_step(gdsf, req);
     if (gdsf->cur_cand >= 0) gdsf->exp_reqs[gdsf->cur_cand]++;
     else
       for (size_t k = 0; k < gdsf->cand_exp.size(); k++)  //before the first decision: freq-exp, own rho
-        if (gdsf->cand_exp[k] == gdsf->freq_exp && gdsf->cand_rho[k] < 0) { gdsf->exp_reqs[k]++; break; }
+        if (gdsf->cand_exp[k] == gdsf->freq_exp && (gdsf->cand_rho[k] < 0) == gdsf->learn) { gdsf->exp_reqs[k]++; break; }
   }
   cache_obj_t *obj = cache->find(cache, req, true);
   bool hit = (obj != NULL);
@@ -551,8 +586,8 @@ static bool GDSF_GCA3_get(cache_t *cache, const request_t *req) {
     if (it != gdsf->ghost_map.end()){
       const eviction::ghost_entry3 &e = it->second.first;
       double turns = (double)(gdsf->bytes_admitted - e.bytes_admitted_at_evict)/ cache->cache_size;
-      //GDS 후보(고정 rho)를 따르는 동안에는 학습하지 않는다 (fix 3)
-      if (gdsf->learn && gdsf->fixed_rho < 0){
+      //고정 rho 후보를 따르는 동안에는 학습하지 않는다 (fix 3; duel-adopt-rho=0이면 계속 학습)
+      if (gdsf->learn && (gdsf->fixed_rho < 0 || !gdsf->adopt_rho)){
         double s = std::min(1.0, std::max(0.0, e.slack_norm));
         double g = 2.0 * s -1.0; //s가 0이면 -1(aging 늦추기), s가 1이면 1(aging 강하게)
         double w = exp(-turns / gdsf->w_mem); //금방 재요청된건지 아닌지 표현

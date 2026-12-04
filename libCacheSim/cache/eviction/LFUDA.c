@@ -20,6 +20,13 @@ typedef struct LFUDA_params {
   freq_node_t *freq_one_node;
   int64_t min_freq;
   int64_t max_freq;
+#ifdef LFUDA_FAST_MIN
+  /* min-heap (by freq) of nodes that became non-empty; lazy deletion. Gives the
+   * same answer as the linear scan in update_min_freq, because min_freq never
+   * decreases and freq nodes are never freed while the cache lives. */
+  freq_node_t **heap;
+  int64_t heap_n, heap_cap;
+#endif
 } LFUDA_params_t;
 
 // ***********************************************************************
@@ -42,6 +49,9 @@ static void LFUDA_remove_obj(cache_t *cache, cache_obj_t *obj);
 static inline void free_freq_node(void *list_node);
 static inline freq_node_t *get_min_freq_node(LFUDA_params_t *params);
 static inline void update_min_freq(LFUDA_params_t *params);
+#ifdef LFUDA_FAST_MIN
+static void heap_push(LFUDA_params_t *params, freq_node_t *node);
+#endif
 static void free_list_node(void *list_node);
 
 // ***********************************************************************
@@ -80,6 +90,10 @@ cache_t *LFUDA_init(const common_cache_params_t ccache_params,
 
   params->min_freq = 0;
   params->max_freq = 0;
+#ifdef LFUDA_FAST_MIN
+  params->heap = NULL;
+  params->heap_n = params->heap_cap = 0;
+#endif
 
   freq_node_t *freq_node = my_malloc_n(freq_node_t, 1);
   params->freq_one_node = freq_node;
@@ -103,6 +117,9 @@ cache_t *LFUDA_init(const common_cache_params_t ccache_params,
 static void LFUDA_free(cache_t *cache) {
   LFUDA_params_t *params = (LFUDA_params_t *)(cache->eviction_params);
   g_hash_table_destroy(params->freq_map);
+#ifdef LFUDA_FAST_MIN
+  free(params->heap);
+#endif
   free(params);
   cache_struct_free(cache);
 }
@@ -190,6 +207,9 @@ static cache_obj_t *LFUDA_find(cache_t *cache, const request_t *req,
 
     append_obj_to_tail(&new_node->first_obj, &new_node->last_obj, cache_obj);
     new_node->n_obj += 1;
+#ifdef LFUDA_FAST_MIN
+    if (new_node->n_obj == 1) heap_push(params, new_node);
+#endif
   }
 
   return cache_obj;
@@ -227,6 +247,9 @@ static cache_obj_t *LFUDA_insert(cache_t *cache, const request_t *req) {
 
   append_obj_to_tail(&new_node->first_obj, &new_node->last_obj, cache_obj);
   new_node->n_obj += 1;
+#ifdef LFUDA_FAST_MIN
+  if (new_node->n_obj == 1) heap_push(params, new_node);
+#endif
 
   return cache_obj;
 }
@@ -261,6 +284,19 @@ static void LFUDA_evict(cache_t *cache, const request_t *req) {
 
   freq_node_t *min_freq_node = get_min_freq_node(params);
   cache_obj_t *obj_to_evict = min_freq_node->first_obj;
+#ifdef LFUDA_DIAG
+  if (obj_to_evict == NULL) {
+    int64_t below = 0, above = 0, nbelow = 0; GHashTableIter it; gpointer k, v;
+    g_hash_table_iter_init(&it, params->freq_map);
+    while (g_hash_table_iter_next(&it, &k, &v)) {
+      freq_node_t *n = v; if (n->n_obj == 0) continue;
+      if (n->freq < params->min_freq) { below += n->n_obj; nbelow++; } else above += n->n_obj;
+    }
+    fprintf(stderr, "LFUDA_DIAG empty min node: min_freq %ld max_freq %ld cache n_obj %ld objs below min %ld (in %ld nodes) at/above %ld\n",
+            (long)params->min_freq, (long)params->max_freq, (long)cache->n_obj, (long)below, (long)nbelow, (long)above);
+    abort();
+  }
+#endif
 
   params->min_freq = min_freq_node->freq;
   min_freq_node->n_obj--;
@@ -331,6 +367,32 @@ static bool LFUDA_remove(cache_t *cache, obj_id_t obj_id) {
 // ****                  cache internal functions                     ****
 // ****                                                               ****
 // ***********************************************************************
+#ifdef LFUDA_FAST_MIN
+static void heap_push(LFUDA_params_t *params, freq_node_t *node) {
+  if (params->heap_n == params->heap_cap) {
+    params->heap_cap = params->heap_cap ? params->heap_cap * 2 : 1024;
+    params->heap = realloc(params->heap, sizeof(freq_node_t *) * params->heap_cap);
+  }
+  int64_t i = params->heap_n++;
+  freq_node_t **h = params->heap;
+  while (i > 0 && h[(i - 1) / 2]->freq > node->freq) { h[i] = h[(i - 1) / 2]; i = (i - 1) / 2; }
+  h[i] = node;
+}
+
+static void heap_pop(LFUDA_params_t *params) {
+  freq_node_t **h = params->heap;
+  freq_node_t *last = h[--params->heap_n];
+  int64_t n = params->heap_n, i = 0;
+  while (2 * i + 1 < n) {
+    int64_t c = 2 * i + 1;
+    if (c + 1 < n && h[c + 1]->freq < h[c]->freq) c++;
+    if (h[c]->freq >= last->freq) break;
+    h[i] = h[c]; i = c;
+  }
+  if (n > 0) h[i] = last;
+}
+#endif
+
 static freq_node_t *get_min_freq_node(LFUDA_params_t *params) {
   freq_node_t *min_freq_node = NULL;
   if (params->min_freq == 0 || params->min_freq == 1) {
@@ -350,6 +412,13 @@ static freq_node_t *get_min_freq_node(LFUDA_params_t *params) {
 
 static void update_min_freq(LFUDA_params_t *params) {
   int64_t old_min_freq = params->min_freq;
+#ifdef LFUDA_FAST_MIN
+  /* smallest non-empty freq in (min_freq, max_freq], else unchanged */
+  while (params->heap_n > 0 && (params->heap[0]->freq <= params->min_freq || params->heap[0]->n_obj == 0))
+    heap_pop(params);
+  if (params->heap_n > 0 && params->heap[0]->freq <= params->max_freq) params->min_freq = params->heap[0]->freq;
+  return;
+#endif
   for (int64_t freq = params->min_freq + 1; freq <= params->max_freq; freq++) {
     freq_node_t *node =
         g_hash_table_lookup(params->freq_map, GSIZE_TO_POINTER(freq));
