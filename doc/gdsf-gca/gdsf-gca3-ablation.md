@@ -1,27 +1,24 @@
-# GDSF-GCA S3 ablation: 계획, 이유, 결과 (HANA, public, held-out)
+# GDSF-GCA S3 ablation (HANA, public, held-out)
 
-- 실험 폴더: `result/ablation/`
+- 실험 폴더: `libCacheSim/result/ablation/`
 - 구현: `libCacheSim/cache/eviction/cpp/GDSF_GCA3.cpp`
-- S3 설계: `gishin/gdsf-gca/docs/S3-design.md`
-- 실험 완료: 2026-12-04 (HANA 980, public 462, held-out 847 결과)
+- S3 디자인: `gishin/gdsf-gca/docs/S3-design.md`
 
-**요약**
+
 - S3에서 구성 요소를 하나씩 빼 보고, 어느 부분이 성능을 만드는지 확인한다.
-- **GCA의 두 요소(ρ 학습, resurrection)는 세 trace 묶음 모두에서 성능을 만든다.** 둘 다 빼고 β_f만 고르면(A3) S3보다 중앙값 HANA +5.5%, public +1.2%, held-out +2.4% 나쁘다. 노이즈 밖 칸도 대부분이다(52/70, 41/42, 61/77).
+- **GCA의 두 요소(ρ 학습, resurrection)는 세 trace 묶음 모두에서 성능을 만든다.** 둘 다 빼고 β_f만 고르면(A3) S3보다 중앙값 HANA +5.5%, public +1.2%, held-out +2.4% 나쁘다. 
 - **set-dueling의 효과는 HANA에서 크고 public·held-out에서는 작다.** dueling 없는 GDSF-GCA는 S3보다 중앙값 HANA +3.9%, public과 held-out은 0%다(평균 +0.7%).
-- **dueling 수정 중 평활(B2)은 필요하다.** 빼면 public +0.11%, held-out +0.56% 나빠지고 전환이 십여 배로 늘어난다.
-- **ρ 채택(B3)과 rekey(B4)는 세 묶음 모두에서 효과가 0이다.** 2026-12-01 결정에 따라 2026-12-04에 S3에서 뺐다(9절).
-- **GDS 후보(B5)는 경계선이다.** 중앙값은 모두 0이지만, public과 held-out에서 빼면 나빠지는 칸이 더 많다(8/11, 13/26). 2026-12-04에 남기기로 정했다.
+- **dueling 수정 중 평활(B2)은 필요하다.** 빼면 public +0.11%, held-out +0.56% 나빠지고 β_f 전환 횟수가 크게 는다.
+- **GDS 후보(B5)는 경계선이다.** 중앙값은 모두 0이지만, public과 held-out에서 빼면 나빠지는 칸이 더 많다(8/11, 13/26).
 
 ---
 
 ## 1. 왜 이 실험이 필요한가
 
 - GDSF-GCA(ghost slack으로 ρ 학습 + resurrection)와 이를 수정한 S3의 성능이 어디서 나오는지 확인하기 위함
-  1. **GCA 아이디어가 S3 안에서도 성능을 만드나?** S3의 이득이 set-dueling(β_f 고르기), GCA 아이디어 중 어디에서 나오는가
+  1. **GCA 아이디어가 S3 안에서 성능을 만드나?** S3의 이득이 set-dueling(β_f 고르기), GCA 아이디어 중 어디에서 나오는가
   2. **dueling 없을 때 GCA의 두 요소가 각각 의미가 있나?** ρ 학습과 resurrection, 각각의 효과를 보기
   3. **dueling에 붙인 수정 6개가 다 필요한가?** 효과가 없는 수정은 빼서 설계를 단순하게 만든다.
-- 비교 기준은 S3 자체와 baseline(GDSF, GDS, LRU-SP)
 
 ## 2. 무엇을 돌리나
 
@@ -50,10 +47,10 @@
 
 - 지표는 LM.
 - "vs S3"는 (변형 − S3) / S3이고, (+면 S3보다 나쁨).
-- 시드 노이즈: 각 칸에서 S3를 seed 0, 1, 2로 세 번 돌림. 세 결과의 (최대 − 최소) / 최소가 그 칸의 시드 노이즈.
+- 시드 노이즈: S3를 seed 0, 1, 2로 세 번 돌림. 세 결과의 (최대 − 최소) / 최소가 그 칸의 시드 노이즈.
   - **"노이즈 밖"** = 변형과 S3의 차이가 그 칸의 시드 노이즈보다 큰 칸 수. 시드 노이즈보다 작은 차이는 샘플 운과 구분되지 않으므로 세지 않는다.
 - "vs GDSF/GDS/LRU-SP"는 (변형 - baseline)/baseline, (+면 baseline보다 나쁨).
-- "vs 1위 외부 정책"은 칸마다 GCA 계열(GDSF-GCA, GDSF-GCA2, S3의 이전 버전)을 뺀 외부 정책 중 가장 좋은 정책과 비교한 값의 중앙값이다. 70칸에서 1위는 GDS 15, GDSF 12, Cacheus 10, GDS-Latency 10, GDSF-Latency 9, LRU2 8, LRU-SP 3, LHD 3칸이다.
+- "vs 1위 외부 정책"은 칸마다 GCA 계열(GDSF-GCA, GDSF-GCA2, S3의 이전 버전)을 뺀 외부 정책 중 가장 좋은 정책과 비교한 값의 중앙값.
 
 ### 3.1 전체
 
@@ -104,10 +101,26 @@
 - A1(ρ 학습 없음)은 Lineitem(+16%)과 CAB-ST(+7%), A2(resurrection 없음)는 Redbench(+22%)와 Lineitem(+13%)에서 손해가 크다. 두 요소가 서로 다른 trace를 맡는다.
 - 결론: S3의 이득은 dueling만으로 나오지 않는다. GCA 아이디어가 S3 안에서도 성능의 상당 부분을 만든다.
 
-**Q2. dueling 없이: GCA의 두 요소가 각각 의미가 있다.**
-- resurrection이 가장 크다. GCA에서 resurrection을 빼면(GCA_no_res) GDSF와 같은 수준(평균 순위 10.5 vs 9.8)으로 떨어진다. 특히 Redbench(+219%)와 MTD-DS(+39%) 같은 drift trace에서 크다.
-- ρ 학습만 빼면(GCA_no_learn) +7.8%다. Redbench(+46%)와 Lineitem(+12%)에서 손해가 크다.
-- 둘 다 있는 GCA_full이 셋 중 가장 좋다(평균 순위 6.0).
+**Q2. dueling 없이: GCA의 두 요소가 각각 의미가 있다. 맡는 trace가 다르다.**
+
+- Q2의 비교 기준은 S3가 아니라 **GCA_full**(dueling 없는 GDSF-GCA)이다. 위 표의 "vs S3" 값에는 dueling의 효과(HANA에서 GCA_full이 S3보다 +3.9%, Redbench +85%)가 섞여 있어서 Q2 판단에 쓰면 안 된다.
+- 아래는 (변형 − GCA_full) / GCA_full이다. +면 그 요소를 뺐을 때 나빠진다. GCA_full은 dueling이 없어 시드 노이즈가 없다.
+
+| 변형 | 중앙값 | 평균 | 나음 / 나쁨 |
+|---|---|---|---|
+| GCA_no_learn (ρ 학습 뺌) | −0.3% | −1.3% | 35 / 34 |
+| GCA_no_res (resurrection 뺌) | **+8.3%** | +18.6% | 8 / 61 |
+| GDSF_fork (둘 다 뺌) | +6.4% | +15.6% | 8 / 62 |
+
+| trace별 중앙값 / 최대 (%) | Lineitem | CAB-ST | CAB-MT | CAB-MT2 | CAB-MT3 | MTD-DS | Redbench |
+|---|---|---|---|---|---|---|---|
+| GCA_no_learn | **+14.1 / +31** | **+7.2 / +10** | −0.2 / −7 | −1.1 / −10 | +0.6 / −6 | −6.4 / −10 | −20.6 / −30 |
+| GCA_no_res | +12.8 / +94 | +4.6 / +14 | +0.1 / +10 | **+10.3 / +18** | **+7.8 / +16** | **+15.1 / +21** | **+72.5 / +87** |
+| GDSF_fork | +55.8 / +95 | +6.4 / +13 | +5.6 / +13 | +5.9 / +13 | +5.4 / +14 | +3.4 / +7 | +40.6 / +57 |
+
+- **resurrection은 drift가 있는 multi-tenant trace(CAB-MT2/3, MTD-DS, Redbench)를 맡는다.** 빼면 8 ~ 73% 나빠진다. tenant나 query stream이 바뀐 뒤 금방 돌아오는 object의 빈도를 돌려주기 때문으로 보인다.
+- **ρ 학습은 안정 trace(Lineitem, CAB-ST)를 맡는다.** 빼면 7 ~ 14% 나빠진다. 반대로 drift trace에서는 ρ = 1 고정이 더 낫다(Redbench −21%, MTD-DS −6%). 그래서 전체 중앙값은 0에 가깝다.
+- 두 요소를 모두 가진 GCA_full이 셋 중 가장 좋다(평균 순위 6.0).
 
 **Q3. dueling 수정 중 일부는 HANA에서 효과가 없다.**
 
@@ -178,9 +191,10 @@
 - 가장 큰 손해는 w50(최대 +88%)이다. A1(ρ 학습 없음)과 A2(resurrection 없음)도 w50에서 각각 +35%, +15%까지 나빠진다.
 - metaCDN에서는 어떤 변형도 ±1% 안이다.
 
-**Q2. dueling 없이도 두 요소가 각각 의미가 있다.**
-- ρ 학습만 빼면(GCA_no_learn) +1.00%, resurrection만 빼면(GCA_no_res) +0.80%다.
-- resurrection은 twitter에서 특히 크다(중앙값 +4.5%, 최대 +21%).
+**Q2. dueling 없이도 두 요소가 각각 의미가 있다. 크기는 HANA보다 훨씬 작다.**
+- GCA_full(= GDSF-GCA baseline) 대비: GCA_no_learn +0.89%(나음 11 / 나쁨 27), GCA_no_res +0.42%(3 / 34), GDSF +1.05%(9 / 31). 모두 중앙값.
+- trace별로는 ρ 학습이 w50(+1.8%, 최대 +36%)과 wiki(+1.3%), resurrection이 twitter(+3.1%)와 wiki(+2.5%)를 맡는다. metaCDN과 w89에서는 둘 다 0이다.
+- 효과가 작은 것은 GDSF 자체가 GCA_full보다 1%밖에 나쁘지 않아서, 고칠 여지가 작기 때문이다(trace-analysis.md 5.3절).
 - dueling 없는 GDSF-GCA는 S3와 중앙값이 같다(나음 13 / 나쁨 14). public에서는 dueling의 이득이 일부 칸에만 있다.
 
 **Q3. B2는 필요하고, B3·B4·B5는 효과가 작다.**
@@ -245,8 +259,9 @@
 - meta_block4와 twitter_c26에서는 Q1 변형 모두 중앙값 0이다.
 
 **Q2. dueling 없이: ρ 학습이 더 크고, resurrection은 일부 trace에서 크다.**
-- GCA_no_learn +1.69%(노이즈 밖 69/77), GCA_no_res +0.46%.
-- resurrection을 빼면 twitter_c26 최대 +67%, fiu_webmail 최대 +22%까지 나빠진다.
+- GCA_full(= GDSF-GCA baseline) 대비: GCA_no_learn +1.26%(나음 19 / 나쁨 55), GCA_no_res +0.57%(6 / 57), GDSF +2.26%(11 / 63). 모두 중앙값.
+- ρ 학습은 GDSF가 크게 지는 블록 trace를 맡는다: w81 +9.9%(최대 +21%), w67 +5.8%, msr_src1_0 +4.0%. 이 세 trace는 GDSF도 GCA_full보다 5 ~ 12% 나쁘다.
+- resurrection은 msr_proj_0(+3.6%), fiu_ikki(+2.3%)에서 크고, fiu_webmail(최대 +21%), twitter_c26(최대 +11%)의 일부 칸에서 크다.
 - dueling 없는 GDSF-GCA는 S3와 중앙값이 같다(나음 35 / 나쁨 29, 평균 +0.66%). held-out에서는 S3의 이득이 대부분 GCA 아이디어에서 나온다.
 
 **Q3. B2는 필요하고, B3·B4는 효과가 없으며, B5는 경계선이다.**
@@ -262,10 +277,10 @@
 | 질문 | HANA | public | held-out | 결론 |
 |---|---|---|---|---|
 | Q1 GCA 요소가 S3 안에서도 필요한가 (A3 vs S3) | +5.5% | +1.2% | +2.4% | **필요하다.** 세 묶음 모두 노이즈 밖 칸이 대부분 |
-| Q2 dueling 없을 때 각 요소 (GCA_no_learn / GCA_no_res) | +7.8% / +18.6% | +1.0% / +0.8% | +1.7% / +0.5% | **둘 다 의미가 있다.** HANA는 resurrection, held-out은 ρ 학습의 몫이 크다 |
+| Q2 dueling 없을 때 각 요소 (GCA_no_learn / GCA_no_res, **GCA_full 대비**) | −0.3% / +8.3% | +0.9% / +0.4% | +1.3% / +0.6% | **둘 다 의미가 있다.** resurrection은 drift trace, ρ 학습은 안정 trace와 GDSF가 지는 블록 trace를 맡는다. HANA에서 ρ 학습의 중앙값이 0인 것은 안정 trace(+7 ~ +14%)와 drift trace(−6 ~ −21%)가 상쇄되기 때문 |
 | dueling의 이득 (GDSF-GCA vs S3) | +3.9% | 0.0% | 0.0% | HANA에서 크고, public·held-out에서는 일부 칸에만 있다 |
 
-(값은 S3 대비 중앙값. +면 그 변형이 S3보다 나쁨.)
+(값은 중앙값. Q1과 dueling 행은 S3 대비, Q2 행은 GCA_full 대비. +면 그 변형이 기준보다 나쁨.)
 
 ### 6.2 dueling 수정별 판단
 
